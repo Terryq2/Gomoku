@@ -3,10 +3,14 @@
 
 ## Trying it out
 
-```python
-pip3 install -r requirements.txt
-python3 game.py
+Use Python 3.9 or newer with Tkinter installed.
+
+```sh
+python -m pip install -r requirements.txt
+python game.py
 ```
+
+Run the regression tests with `python -m unittest discover -v`. The tests mock the Tk widgets so they can run without opening a window.
 
 ## Board
 For an $n\times n$ board we index the top left corner as $(0,0)$. A larger $x$ coordinate brings us more right relative to the origin. A larger $y$ coordinate brings us more down relative to the origin. This scheme is illustrated on the following $15\times15$ board.
@@ -15,103 +19,21 @@ For an $n\times n$ board we index the top left corner as $(0,0)$. A larger $x$ c
 
 
 ## Checking Win Conditions
-We check whether a player has won after each placement, by counting the number of consecutive stones in each direction. The following function counts the number of consecutive stones specified by 
-the parameters $dx$ and $dy$. For any such direction we must look further and back at most 4 stones, and we can break whenever we see a space which is occupied by another stone or is empty.
-```python
-def count_consecutive(self, x: int, y: int, dx: int, dy: int, player: Stone) -> int:
-        """Counts the number of consecutive stones vertically, horizontally and diagonally"""
-        count = 1
-        opponent = Stone(player * -1)
+[Board.check_win](board.py) checks the row, column and both diagonals through the last stone. A win requires exactly five consecutive stones. The scan looks up to five cells in each direction so it can distinguish a winning line from a longer one, even when the last stone is at an endpoint.
 
-        for i in range(1, 5):
-            if self.in_bounds(x + i * dx, y + i * dy):
-                if self.board[y + i * dy][x + i * dx] == player:
-                    count += 1
-                elif self.board[y + i * dy][x + i * dx] == opponent or self.board[y + i * dy][x + i * dx] == Stone.EMPTY:
-                    break
-
-        for i in range(1, 5):
-            if self.in_bounds(x - i * dx, y - i * dy):
-                if self.board[y - i * dy][x - i * dx] == player:
-                    count += 1
-                elif self.board[y - i * dy][x - i * dx] == opponent or self.board[y - i * dy][x - i * dx] == Stone.EMPTY:
-                    break
-
-        return count
-```
 ## Static Evaluations
-The following evaluation function which evaluates the state of the board at the instance the function is called
-```python
-def evaluate_board(self) -> int:
-        """Gives a score of the current board"""
-        with Timer('Evaluation'):
-            if self.hash_for_board in self.transposition_table:
-                return self.transposition_table[self.hash_for_board]
-            
-            white_score = (self.evaluate_horizontals(Stone.WHITE, self.min_y, self.max_y + 1) 
-                        + self.evaluate_verticals(Stone.WHITE, self.min_x, self.max_x + 1) 
-                        + self.evaluate_diagonals(Stone.WHITE))
 
+The score is White’s pattern total minus Black’s. The board caches scores by position using a Zobrist hash. Placement and undo update the hash and the four affected line counts together.
 
-            black_score = (self.evaluate_horizontals(Stone.BLACK, self.min_y, self.max_y + 1)
-                        + self.evaluate_verticals(Stone.BLACK, self.min_x, self.max_x + 1)
-                        + self.evaluate_diagonals(Stone.BLACK))
-     
-            self.transposition_table[self.hash_for_board] = white_score - black_score
-        return self.transposition_table[self.hash_for_board]
-```
 ### Evaluating horizontal and vertical lines
-We track the number of stones in each horizontal and vertical linings of the board. When a stone is placed, we find the horizontal and vertical lining of the board for which that stone is placed and increment the associated variables by $1$.
-```python
-self.num_of_elements_in_rows: numpy.ndarray = numpy.zeros((self.board_size), dtype=int)
-self.num_of_elements_in_cols: numpy.ndarray = numpy.zeros((self.board_size), dtype=int)
-```
-When making a static evaluation of the board we only score lines if they are occupied by at least one stone. In the following picture, for example, we would only evaluate the column at $x=8$ since it is the only column with greater than or equal to $2$ elements. We would not evaluate any rows
-since no rows contain more than or equalt to $2$ elements. 
+
+Only lines with at least two stones can match a scoring pattern. In the diagram below, only column $x=8$ qualifies.
 
 <img src="/images/Static_evluation.png">
 
-Furthermore, we record the minimum and maximum values of the $x$ and $y$ coordinates when placing stones on the board and only check for those columns and rows for values inside those constraints. These values are update for each placement
-```python
-def update_box(self, x: int, y: int):
-        if x < self.min_x:
-            self.min_x = x
-        if x > self.max_x:
-            self.max_x = x
-
-        if y < self.min_y:
-            self.min_y = y
-        if y > self.max_y:
-            self.max_y = y
-```
-This is such that when evaluating columns or rows we do not have to go through spaces where there is no stones. In the following example, $x_{\text{min}} = y_{\text{min}} = 5$ with $x_{\text{max}} = 10$ and $y_{\text{max}} = 12$ and so it suffices to score the horizontal and vertical lines within those values.
+The board keeps track of the smallest rectangle containing the stones. Each move records the previous bounds so undo can restore them. In this example we check columns 5 through 10 and rows 5 through 12. We score each qualifying line at its full length to include empty cells next to stones.
 
 <img src="/images/bounding_box.png">
-In practice, to accomodate our evaluation function, which relies on window matching, we cannot put the tightest bound on the number of operations. We must add some buffer to our window such that the scoring function works properly
-
-```python
-def evaluate_verticals(self, player: Stone, lower: int, upper: int) -> int:
-        """Evaluate the possible verticals"""
-        lower_bound = numpy.max([0, lower])
-        upper_bound = numpy.min([self.board_size-1, upper])
-
-        input_lines = []
-
-        if numpy.diff([self.max_y + 2, self.min_y -1]) < 6:
-            buffer = self.max_pattern_len - 1
-            start_y = max(0, self.min_y - buffer)
-            end_y = min(self.board_size, self.max_y + buffer + 1)
-        else:
-            start_y = max(0, self.min_y - 1)
-            end_y = min(self.board_size, self.max_y + 2)
-
-        for x in range(lower_bound, upper_bound):
-            if self.num_of_elements_in_cols[x] >= 2:
-                col = [self.board[y][x] for y in range(start_y, end_y)]
-                input_lines.append(col)
-
-        return sum(self.score_line(input_lines, player))
-```
 
 ### Evaluating diagonals
 #### A characterization of diagonals
@@ -133,86 +55,11 @@ suppose player one placed a white stone on **$(7,9)$, then that stone belongs to
 <img src="/images/scheme_right_diagonal.png">
 
 #### In Practice
-We track left diagonals and right diagonals during placement
-```python
-def place(self, x: int, y: int) -> bool:
-    ...
-    right_diagonal_index = x + y
-    left_diagonal_index = x - y + self.board_size - 1
-    
-    self.num_of_elements_in_right_diagonals[right_diagonal_index] += 1
-    self.num_of_elements_in_left_diagonals[left_diagonal_index] += 1
-```
-We use theses values recorded in our evaluating diagonals functions where we skip diagonals without more than $2$ stones. The code above has a fundamentally
-similar logic as when evaluating verticals and horizontals. Namely, we go through the diagonals and score those diagonals with the score line function. 
-```python
-def evaluate_left_diagonals(self, player: Stone) -> int:
-        """Evaluate the possible left diagonals"""
-        score = 0
-        mid_line = self.board_size - 1
-        for index in range(4, len(self.num_of_elements_in_left_diagonals)-4): 
-            if self.num_of_elements_in_left_diagonals[index] >= 2:
-                if index <= mid_line: 
-                    start_y = -index + self.board_size  - 1
-                    line = [self.board[start_y + i][i] for i in range(index + 1)]
-                    score += self.score_line(line, player)
-                
-                else: 
-                    start_x = index - self.board_size + 1
-                    line = [self.board[i][start_x + i] for i in range(2 * mid_line + 1- index)]
-                    score += self.score_line(line, player)   
 
-        return score
-```
-The difficulty lies in the fact of determining the number of elements in a diagonal and determining the index to start gathering those elements. To 
-solve this problem we introduce what is named in the function as the mid line. In a $15\times 15$ board a midline is the left diagonal which is the $14$ th diagonal. We consider
-diagonals with index less than or equal to $14$ differently than diagonals with index more than $14$. In particular, notice that the length of the elements in any $k$ th diagonal where
-$k<=14$ is $k+1$, which is the reason for
-```python
-line = [self.board[start_y + i][i] for i in range(index + 1)]
-```
-In a similar manner, the starting $x$ and $y$ are computed differently depending on the position of the line. This is arguably arbitrary, but we chose to gather from the left to the right, which means that
-left diagonals to the right of the mid line all start from $y=0$ with some $x$ coordinate that is a function of the index and board size.
+The diagonal indices are $x-y+n-1$ and $x+y$. In both directions the middle diagonal has index $n-1$, so the length of diagonal $k$ is $n-|k-(n-1)|$. We skip diagonals shorter than five cells and those with fewer than two stones.
 
-There exists a way to bound the number of operations by the minimum and maximum $x,y$ values just like the horizontal evaluations and vertical evaluations, however the implementation requires a non trivial amount of
-tricks involving the indexing of the elements of the board and may only bring us a somewhat minor gain in performance, so I have not implemented it for the diagonal evaluations.
+[Board._score_diagonals](board.py) starts at the leftmost cell of each qualifying diagonal. Each step increases $x$ by one and changes $y$ by one in the appropriate direction.
 
 ### Scoring function
-The scoring function creates a sliding window on the lines passed in and tries to match the window with pre determined patterns. If it exists, then 
-we increment the score by the weight given to the pattern.
-```python
-def score_line(self, lines: list[list[Stone]], player: Stone) -> list[int]:
-        pattern_score = self.pattern_score if player == Stone.WHITE else self.inverted_pattern_score
-        max_len = max(len(pat) for pat in self.pattern_score)
-        outputs = []
-        for line in lines:
-            score = 0
-            for window_size in range(3, max_len + 1):
-                for i in range(len(line) - window_size + 1):
-                    window = tuple(line[i:i + window_size])
-                    if window in pattern_score:
-                        val = pattern_score[window]
-                        score += val
-            outputs.append(score)
-        return outputs
-```
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+[Board.score_line](board.py) represents the player's stones as 1, opposing stones as −1 and empty cells as 0. It slides a window of each pattern length along the line and adds the weight of every match. Overlapping matches count separately.
