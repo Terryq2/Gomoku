@@ -165,12 +165,41 @@ class SearchPerformanceTests(unittest.TestCase):
 
 class InterfaceTests(unittest.TestCase):
     def setUp(self):
-        with patch("user_interface.tk.Tk") as root, patch("user_interface.tk.Canvas"):
+        with patch("user_interface.tk.Tk") as root, patch("user_interface.tk.Canvas"), \
+                patch("user_interface.tk.PhotoImage") as table:
+            table.return_value.width.return_value = 1254
+            table.return_value.height.return_value = 1254
+            table.return_value.subsample.return_value.width.return_value = 627
+            table.return_value.subsample.return_value.height.return_value = 627
             root.return_value.winfo_screenwidth.return_value = 1200
             root.return_value.winfo_screenheight.return_value = 800
             self.ui = UI(Board(9), Bot())
         self.ui.on_canvas_resize(SimpleNamespace(width=600, height=400))
         self.center = SimpleNamespace(x=300, y=200)
+
+    def test_toolbar_and_last_move_follow_undo(self):
+        ui = self.ui
+        ui._play(Point(4, 4))
+        ui._play(Point(5, 4))
+        tags = [call.kwargs["tags"] for call in ui.canvas.create_oval.call_args_list]
+        self.assertIn("last", tags)
+        ui.on_key_p(None)
+        self.assertTrue(ui.show_candidates)
+        ui.on_key_l(None)
+        self.assertFalse(ui.show_candidates)
+        self.assertEqual(ui.board.move_stack[-1].point, Point(4, 4))
+        ui.mouse_move(self.center)
+        ui.toolbar.itemconfigure.assert_called_with("coords", text="(4, 4)")
+
+    def test_analysis_does_not_place_stone(self):
+        ui = self.ui
+        ui._play(Point(4, 4))
+        before = position(ui.board)
+        completed = Future()
+        completed.set_result(Minimax().run(1, ui.board))
+        ui._poll_search(completed, play_move=False)
+        self.assertTrue(ui.analysis)
+        self.assertEqual(position(ui.board), before)
 
     def test_hit_testing_and_busy_input(self):
         ui = self.ui

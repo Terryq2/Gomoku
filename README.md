@@ -12,6 +12,18 @@ python game.py
 
 Run the regression tests with `python -m unittest discover -v`. The tests mock the Tk widgets so they can run without opening a window.
 
+The desktop game starts on a 19×19 board. Click an intersection to place a stone. A dot marks the last move. The controls below the board also work from the keyboard.
+
+| Key | Action |
+| --- | --- |
+| L | Undo the last stone |
+| P | Toggle candidate rings for both colors |
+| M | Analyze at depth three and display a suggested coordinate and score. Positive scores favor White. |
+
+## Benchmarks and self-play
+
+Run `python -m benchmarks tactical --limit 2` for a quick check. The [benchmark guide](benchmarks/README.md) covers the full 1,000 puzzles, timing, paired tournaments, and Rapfi. The optional [training guide](training/README.md) describes how to train a separate neural policy through self-play and test a checkpoint. Both use 15×15 exact-five positions. The desktop opponent continues to use minimax.
+
 ## Board
 For an $n\times n$ board we index the top left corner as $(0,0)$. A larger $x$ coordinate brings us more right relative to the origin. A larger $y$ coordinate brings us more down relative to the origin. This scheme is illustrated on the following $15\times15$ board.
 
