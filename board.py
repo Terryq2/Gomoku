@@ -1,4 +1,6 @@
 import random
+from functools import lru_cache
+from typing import Callable, Iterator, Sequence
 
 import numpy
 
@@ -74,11 +76,15 @@ class Board:
             for x, stone in enumerate(row):
                 self.hash_for_board ^= self.zobrist_table[y][x][self.get_stone_index_for_hashing(stone)]
 
+    def hash_after_change(self, x: int, y: int, stone: Stone) -> int:
+        """Compute the key for a replacement without modifying the board."""
+        keys = self.zobrist_table[y][x]
+        old = keys[self.get_stone_index_for_hashing(self.board[y][x])]
+        return self.hash_for_board ^ old ^ keys[self.get_stone_index_for_hashing(stone)]
+
     def _set_cell(self, x: int, y: int, stone: Stone) -> None:
         """Update the cell, hash and line counts together for placement and undo."""
-        keys = self.zobrist_table[y][x]
-        self.hash_for_board ^= keys[self.get_stone_index_for_hashing(self.board[y][x])]
-        self.hash_for_board ^= keys[self.get_stone_index_for_hashing(stone)]
+        self.hash_for_board = self.hash_after_change(x, y, stone)
         self.board[y][x] = stone
         delta = -1 if stone == Stone.EMPTY else 1
         self.num_of_elements_in_rows[y] += delta
@@ -178,20 +184,41 @@ class Board:
     def evaluate_right_diagonals(self, player: Stone) -> int:
         return self._score_diagonals(player, self.num_of_elements_in_right_diagonals, -1)
 
-    def _score_diagonals(self, player: Stone, counts: numpy.ndarray, dy: int) -> int:
-        """Walk each diagonal from its leftmost cell, skipping lines shorter than five."""
-        score = 0
+    def _diagonal(self, index: int, dy: int) -> tuple[Stone, ...]:
+        """Return the diagonal from left to right, as required by the patterns."""
         middle = self.board_size - 1
+        offset = index - middle
+        x = max(0, offset)
+        y = max(0, -offset) if dy == 1 else min(index, middle)
+        length = self.board_size - abs(offset)
+        return tuple(self.board[y + dy * i][x + i] for i in range(length))
+
+    def _score_diagonals(self, player: Stone, counts: numpy.ndarray, dy: int) -> int:
+        score = 0
         for index in range(4, len(counts) - 4):
-            if counts[index] < 2:
-                continue
-            offset = index - middle
-            x = max(0, offset)
-            y = max(0, -offset) if dy == 1 else min(index, middle)
-            length = self.board_size - abs(offset)
-            line = [self.board[y + dy * i][x + i] for i in range(length)]
-            score += self.score_line(line, player)
+            if counts[index] >= 2:
+                score += self.score_line(self._diagonal(index, dy), player)
         return score
+
+    def lines_through(self, x: int, y: int) -> Iterator[tuple[tuple[Stone, ...], int]]:
+        """Yield each potentially scoring line and the offset of an empty cell.
+
+        An empty line cannot match a pattern even after adding one stone.
+        As in full evaluation, diagonals shorter than five never contribute.
+        """
+        if self.num_of_elements_in_rows[y]:
+            yield tuple(self.board[y]), x
+        if self.num_of_elements_in_cols[x]:
+            yield tuple(row[x] for row in self.board), y
+
+        middle = self.board_size - 1
+        for index, dy, counts in (
+            (x - y + middle, 1, self.num_of_elements_in_left_diagonals),
+            (x + y, -1, self.num_of_elements_in_right_diagonals),
+        ):
+            if 4 <= index < len(counts) - 4 and counts[index]:
+                start_x = max(0, index - middle)
+                yield self._diagonal(index, dy), x - start_x
 
     def evaluate_horizontals(self, player: Stone) -> int:
         """Evaluate the possible horizontals"""
@@ -219,13 +246,29 @@ class Board:
         score += self.evaluate_right_diagonals(player)
         return score
 
-    def score_line(self, line: list[Stone], player: Stone) -> int:
-        stones = [(1 if s == player else -1 if s != Stone.EMPTY else 0) for s in line]
-        score = 0
-        max_len = max(len(pat) for pat in self.pattern_score)
+    def score_line(self, line: Sequence[Stone], player: Stone) -> int:
+        stones = tuple(stone * player for stone in line)
+        return _score_windows(stones, self.pattern_score, max(map(len, self.pattern_score)))
 
-        for window_size in range(3, max_len + 1):
-            for i in range(len(stones) - window_size + 1):
-                window = tuple(stones[i:i + window_size])
-                score += self.pattern_score.get(window, 0)
-        return score
+    def make_line_scorer(self) -> Callable[[tuple[Stone, ...]], int]:
+        """Build a bounded, per-search cache of White minus Black line scores."""
+        # White is +1 and Black is -1. Negating a pattern swaps the two colors.
+        weights = self.pattern_score.copy()
+        for pattern, value in self.pattern_score.items():
+            opposite = tuple(-stone for stone in pattern)
+            weights[opposite] = weights.get(opposite, 0) - value
+        max_length = max(map(len, weights))
+
+        @lru_cache(maxsize=4096)
+        def balance(line):
+            return _score_windows(line, weights, max_length)
+
+        return balance
+
+
+def _score_windows(stones: tuple, weights: dict, max_length: int) -> int:
+    score = 0
+    for size in range(3, max_length + 1):
+        for i in range(len(stones) - size + 1):
+            score += weights.get(stones[i:i + size], 0)
+    return score

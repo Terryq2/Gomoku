@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 from board import Board
 from bot import Bot
 from stones import Stone
-from strategies.minimax import Minimax
+from strategies.minimax import Minimax, _MoveEvaluator
 from user_interface import UI
 from utilities import Point
 
@@ -91,8 +91,15 @@ class BoardTests(unittest.TestCase):
     def test_search_unwinds_on_failure(self):
         self.board.place(4, 4)
         before = position(self.board)
-        with patch.object(self.board, "evaluate_board", side_effect=[0, 0, RuntimeError()]):
-            with self.assertRaises(RuntimeError):
+        lines_through = self.board.lines_through
+
+        def fail_inside_child(x, y):
+            if len(self.board.move_stack) == 2:
+                raise RuntimeError("child evaluation failed")
+            return lines_through(x, y)
+
+        with patch.object(self.board, "lines_through", side_effect=fail_inside_child):
+            with self.assertRaisesRegex(RuntimeError, "child evaluation failed"):
                 Minimax().run(2, self.board)
         self.assertEqual(position(self.board), before)
 
@@ -103,6 +110,57 @@ class BoardTests(unittest.TestCase):
         full = Board(1)
         full.place(0, 0)
         self.assertEqual(Minimax().run(2, full), (0, None))
+
+
+class SearchPerformanceTests(unittest.TestCase):
+    def test_incremental_scores_match_full_evaluation(self):
+        board = Board(7)
+        for point in [(0, 0), (6, 0), (1, 1), (5, 1), (2, 2), (4, 2), (0, 2)]:
+            board.place(*point)
+        for turn in [(0, 1), (3, 3)]:
+            evaluator = _MoveEvaluator(board)
+            before = position(board)
+            for x in range(7):
+                for y in range(7):
+                    if not board.can_place(x, y):
+                        continue
+                    predicted = evaluator.after_move(x, y)
+                    board.place(x, y)
+                    # Bypass the cache that now contains the prediction.
+                    actual = board._score(Stone.WHITE) - board._score(Stone.BLACK)
+                    board.cancel()
+                    self.assertEqual(predicted, actual, (x, y, board.current_player))
+            self.assertEqual(position(board), before)
+            board.place(*turn)
+
+    def test_leaf_search_does_not_place_stones(self):
+        board = Board(19)
+        board.place(9, 9)
+        with patch.object(board, "place", wraps=board.place) as place:
+            Minimax().run(1, board)
+            place.assert_not_called()
+
+    def test_original_scores_and_first_best_moves(self):
+        moves = [
+            (9, 9), (10, 9), (9, 10), (9, 8), (10, 10), (8, 10), (11, 9),
+            (8, 8), (8, 9), (11, 10), (10, 8), (12, 8), (7, 11), (7, 9),
+            (10, 11), (11, 11), (7, 10), (8, 12), (12, 9), (6, 8), (11, 7),
+        ]
+        # Reference outputs from the full-board search at commit 6772efa.
+        for count, depth, score, point in [
+            (1, 2, 700, (8, 9)),
+            (9, 2, 10800, (7, 8)),
+            (21, 2, 4300, (8, 7)),
+            (5, 3, -21300, (11, 10)),
+        ]:
+            with self.subTest(count=count, depth=depth):
+                board = Board(19)
+                for move in moves[:count]:
+                    board.place(*move)
+                before = position(board)
+                actual, reply = Minimax().run(depth, board)
+                self.assertEqual((actual, reply.point), (score, point))
+                self.assertEqual(position(board), before)
 
 
 class InterfaceTests(unittest.TestCase):

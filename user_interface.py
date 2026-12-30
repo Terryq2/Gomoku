@@ -135,9 +135,8 @@ class UI:
 
         def search():
             try:
-                depths = (1, 2) if play_move else (3,)
-                for depth in depths:
-                    answer = self.bot.minimax.run(max_depth=depth, board=snapshot)
+                depth = 2 if play_move else 3
+                answer = self.bot.minimax.run(max_depth=depth, board=snapshot)
                 result.set_result(answer)
             except Exception as error:
                 result.set_exception(error)

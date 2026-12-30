@@ -64,7 +64,11 @@ class CandidateManager:
         if point not in self._points[player]:
             return None
         candidates = self._lists[player]
-        index = candidates.index(Candidate(point.x, point.y, player))
+        # Undo removes newly added candidates in reverse insertion order.
+        if candidates[-1].point == point:
+            index = len(candidates) - 1
+        else:
+            index = candidates.index(Candidate(point.x, point.y, player))
         candidates.pop(index)
         self._points[player].remove(point)
         return index
